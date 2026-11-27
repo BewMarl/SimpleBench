@@ -1,47 +1,19 @@
-/**
- * @file main.c
- * @author your name (you@domain.com)
- * @brief
- * @version 0.1
- * @date 2026-11-27
- *
- * @copyright Copyright (c) 2026
- */
-#include "ui.h"
-#include <stdarg.h>
 #include <stdio.h>
 
-/**
- * @brief Prints a formatted message to the console.
- * @param text Format string to print.
- * @param ... Values referenced by the format string.
- * @returns None.
- */
-//TODO Move Somewhere Proper
-void SerialPrint(const char *text, ...)
-{
-    if (text == NULL) { return; }
-
-    va_list args;
-    va_start(args, text);
-    vprintf(text, args);
-    va_end(args);
-}
+#include "ui.h"
 
 /**
- * @brief Creates and runs the SimpleBench UI.
+ * @brief Starts and runs the SimpleBench UI.
  * @returns Process exit status.
  */
-int main()
+int main(void)
 {
-    if (!ui_create_window())
-    {
-        SerialPrint("Failed to Create Window\n");
+    if (!ui_create_window()) {
+        fputs("Failed to create window.\n", stderr);
+        return 1;
     }
 
-    while (ui_poll())
-    {
-        /* Proccess Event Handler*/
+    while (ui_poll()) {
     }
 
     ui_destroy();

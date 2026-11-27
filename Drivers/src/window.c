@@ -1,94 +1,99 @@
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-
-#include <windows.h>
+#include <SDL.h>
 #include <stdbool.h>
 #include <stdlib.h>
-#include <string.h>
 
 #include "window.h"
 
 struct sb_window {
-    HWND hwnd;
-    HINSTANCE hinstance;
+    SDL_Window *native_window;
+    SDL_Renderer *renderer;
+    Uint32 window_id;
     bool should_close;
+    bool redraw_requested;
     sb_window_draw_callback draw_callback;
     void *userdata;
+    sb_window_input_callback input_callback;
+    void *input_userdata;
 };
 
 struct sb_canvas {
-    HDC device_context;
-    RECT client_area;
+    SDL_Renderer *renderer;
 };
 
-static const wchar_t WINDOW_NAME[] = L"SimpleBench";
-static const wchar_t CLASS_NAME[] = L"SimpleBenchWindow";
-
 /**
- * @brief Handles native messages for the SimpleBench window.
- * @param hwnd Handle of the window receiving the message.
- * @param message Native message identifier.
- * @param wparam First message-specific parameter.
- * @param lparam Second message-specific parameter.
- * @returns Result of handling the message.
+ * @brief Marks the window for redraw when an SDL event requires it.
+ * @param window Window receiving the event.
+ * @param event SDL event to process.
+ * @returns None.
  */
-static LRESULT CALLBACK sb_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+static void sb_process_event(sb_window_t *window, const SDL_Event *event)
 {
-    sb_window_t *window = NULL;
-
-    if (message == WM_NCCREATE) {
-        const CREATESTRUCTW *create_info = (const CREATESTRUCTW *)lparam;
-        window = (sb_window_t *)create_info->lpCreateParams;
-        if (window) {
-            window->hwnd = hwnd;
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)window);
-        }
-    } else {
-        window = (sb_window_t *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (event->type == SDL_QUIT) {
+        window->should_close = true;
+        return;
     }
 
-    switch (message) {
-        case WM_ERASEBKGND:
-            return 1;
-
-        case WM_PAINT: {
-            PAINTSTRUCT paint;
-            struct sb_canvas canvas;
-            canvas.device_context = BeginPaint(hwnd, &paint);
-            GetClientRect(hwnd, &canvas.client_area);
-            if (window && window->draw_callback) {
-                window->draw_callback(&canvas, window->userdata);
-            }
-            EndPaint(hwnd, &paint);
-            return 0;
-        }
-
-        case WM_CLOSE:
-            DestroyWindow(hwnd);
-            return 0;
-
-        case WM_DESTROY:
-            if (window) {
-                window->hwnd = NULL;
+    if (event->type == SDL_WINDOWEVENT &&
+        event->window.windowID == window->window_id) {
+        switch (event->window.event) {
+            case SDL_WINDOWEVENT_CLOSE:
                 window->should_close = true;
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            }
-            PostQuitMessage(0);
-            return 0;
-
-        default:
-            return DefWindowProcW(hwnd, message, wparam, lparam);
+                break;
+            case SDL_WINDOWEVENT_EXPOSED:
+            case SDL_WINDOWEVENT_SIZE_CHANGED:
+                window->redraw_requested = true;
+                break;
+            default:
+                break;
+        }
+        return;
     }
+
+    if (event->type != SDL_KEYDOWN ||
+        event->key.windowID != window->window_id ||
+        event->key.repeat ||
+        !window->input_callback) {
+        return;
+    }
+
+    sb_window_input_t input = {SB_KEY_UNKNOWN};
+    switch (event->key.keysym.sym) {
+        case SDLK_ESCAPE:
+            input.key = SB_KEY_ESCAPE;
+            break;
+        case SDLK_1:
+            input.key = SB_KEY_1;
+            break;
+        case SDLK_2:
+            input.key = SB_KEY_2;
+            break;
+        default:
+            break;
+    }
+
+    window->input_callback(&input, window->input_userdata);
 }
 
 /**
- * @brief Creates and displays a native window.
+ * @brief Invokes the UI drawing callback and presents the frame.
+ * @param window Window to render.
+ * @returns None.
+ */
+static void sb_render_window(sb_window_t *window)
+{
+    sb_canvas_t canvas = {window->renderer};
+    window->draw_callback(&canvas, window->userdata);
+    SDL_RenderPresent(window->renderer);
+    window->redraw_requested = false;
+}
+
+/**
+ * @brief Creates an SDL window and renderer.
  * @param width Initial window width in pixels.
  * @param height Initial window height in pixels.
  * @param draw_callback Callback used to draw the window contents.
  * @param userdata Data passed to the draw callback.
- * @returns Pointer to the created window, or NULL if creation fails.
+ * @returns Pointer to the window, or NULL if creation fails.
  */
 sb_window_t *sb_window_create(
     int width,
@@ -98,100 +103,138 @@ sb_window_t *sb_window_create(
 )
 {
     if (width <= 0 || height <= 0 || !draw_callback) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Invalid window parameters.");
+        return NULL;
+    }
+
+    SDL_SetMainReady();
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "SDL video initialization failed: %s", SDL_GetError());
         return NULL;
     }
 
     sb_window_t *window = (sb_window_t *)calloc(1, sizeof(*window));
     if (!window) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Failed to allocate window state.");
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
         return NULL;
     }
 
-    window->hinstance = GetModuleHandleW(NULL);
-    window->draw_callback = draw_callback;
-    window->userdata = userdata;
-
-    WNDCLASSEXW window_class = {0};
-    window_class.cbSize = sizeof(window_class);
-    window_class.lpfnWndProc = sb_wnd_proc;
-    window_class.hInstance = window->hinstance;
-    window_class.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(IDC_ARROW));
-    window_class.lpszClassName = CLASS_NAME;
-
-    if (!RegisterClassExW(&window_class) &&
-        GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
-        free(window);
-        return NULL;
-    }
-
-    HWND hwnd = CreateWindowExW(
-        0,
-        CLASS_NAME,
-        WINDOW_NAME,
-        WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT,
-        CW_USEDEFAULT,
+    window->native_window = SDL_CreateWindow(
+        "SimpleBench",
+        SDL_WINDOWPOS_CENTERED,
+        SDL_WINDOWPOS_CENTERED,
         width,
         height,
-        NULL,
-        NULL,
-        window->hinstance,
-        window
+        SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI
     );
-
-    if (!hwnd) {
+    if (!window->native_window) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "SDL window creation failed: %s", SDL_GetError());
         free(window);
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
         return NULL;
     }
 
-    ShowWindow(hwnd, SW_SHOW);
-    UpdateWindow(hwnd);
+    window->renderer = SDL_CreateRenderer(
+        window->native_window,
+        -1,
+        SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC
+    );
+    if (!window->renderer) {
+        SDL_LogWarn(
+            SDL_LOG_CATEGORY_RENDER,
+            "Accelerated renderer unavailable, using software rendering: %s",
+            SDL_GetError()
+        );
+        window->renderer = SDL_CreateRenderer(
+            window->native_window,
+            -1,
+            SDL_RENDERER_SOFTWARE
+        );
+    }
+
+    if (!window->renderer) {
+        SDL_LogError(SDL_LOG_CATEGORY_RENDER, "SDL renderer creation failed: %s", SDL_GetError());
+        SDL_DestroyWindow(window->native_window);
+        free(window);
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        return NULL;
+    }
+
+    window->window_id = SDL_GetWindowID(window->native_window);
+    window->draw_callback = draw_callback;
+    window->userdata = userdata;
+    window->redraw_requested = true;
     return window;
 }
 
 /**
- * @brief Processes native window events.
+ * @brief Processes SDL events and renders requested frames.
  * @param window Window whose events are processed.
  * @returns True while the window remains open; otherwise false.
  */
 bool sb_window_poll(sb_window_t *window)
 {
-    if (!window) {
+    if (!window || window->should_close) {
         return false;
     }
 
-    MSG message;
-    while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
-        if (message.message == WM_QUIT) {
-            window->should_close = true;
-            return false;
-        }
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+    SDL_Event event;
+    if (!window->redraw_requested && SDL_WaitEventTimeout(&event, 16)) {
+        sb_process_event(window, &event);
     }
 
-    if (window->should_close || !window->hwnd) {
+    while (SDL_PollEvent(&event)) {
+        sb_process_event(window, &event);
+    }
+
+    if (window->should_close) {
         return false;
     }
 
-    WaitMessage();
-    return !window->should_close && window->hwnd != NULL;
+    if (window->redraw_requested) {
+        sb_render_window(window);
+    }
+
+    return true;
 }
 
 /**
- * @brief Marks the window for repainting.
- * @param window Window to repaint.
+ * @brief Sets the callback used to report translated keyboard input.
+ * @param window Window receiving input.
+ * @param input_callback Callback for key presses, or NULL to disable input.
+ * @param userdata Data passed to the input callback.
+ * @returns None.
+ */
+void sb_window_set_input_callback(
+    sb_window_t *window,
+    sb_window_input_callback input_callback,
+    void *userdata
+)
+{
+    if (!window) {
+        return;
+    }
+
+    window->input_callback = input_callback;
+    window->input_userdata = userdata;
+}
+
+/**
+ * @brief Schedules the window contents for redraw.
+ * @param window Window to redraw.
  * @returns None.
  */
 void sb_window_request_redraw(sb_window_t *window)
 {
-    if (window && window->hwnd) {
-        InvalidateRect(window->hwnd, NULL, FALSE);
+    if (window) {
+        window->redraw_requested = true;
     }
 }
 
 /**
- * @brief Destroys a window and releases its resources.
- * @param window Window to destroy; NULL is ignored.
+ * @brief Destroys the SDL window and releases its resources.
+ * @param window Window to destroy.
  * @returns None.
  */
 void sb_window_destroy(sb_window_t *window)
@@ -200,20 +243,46 @@ void sb_window_destroy(sb_window_t *window)
         return;
     }
 
-    if (window->hwnd) {
-        HWND hwnd = window->hwnd;
-        window->hwnd = NULL;
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        DestroyWindow(hwnd);
-    }
-
+    SDL_DestroyRenderer(window->renderer);
+    SDL_DestroyWindow(window->native_window);
     free(window);
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 
 /**
- * @brief Fills the canvas with a solid color.
+ * @brief Returns the canvas output width in pixels.
+ * @param canvas Canvas to query.
+ * @returns Width in pixels, or zero if it cannot be queried.
+ */
+int sb_canvas_get_width(const sb_canvas_t *canvas)
+{
+    int width = 0;
+    int height = 0;
+    if (!canvas || SDL_GetRendererOutputSize(canvas->renderer, &width, &height) != 0) {
+        return 0;
+    }
+    return width;
+}
+
+/**
+ * @brief Returns the canvas output height in pixels.
+ * @param canvas Canvas to query.
+ * @returns Height in pixels, or zero if it cannot be queried.
+ */
+int sb_canvas_get_height(const sb_canvas_t *canvas)
+{
+    int width = 0;
+    int height = 0;
+    if (!canvas || SDL_GetRendererOutputSize(canvas->renderer, &width, &height) != 0) {
+        return 0;
+    }
+    return height;
+}
+
+/**
+ * @brief Clears the canvas to a solid color.
  * @param canvas Canvas to clear.
- * @param color Fill color.
+ * @param color Clear color.
  * @returns None.
  */
 void sb_canvas_clear(sb_canvas_t *canvas, sb_color_t color)
@@ -222,49 +291,50 @@ void sb_canvas_clear(sb_canvas_t *canvas, sb_color_t color)
         return;
     }
 
-    HBRUSH brush = CreateSolidBrush(RGB(color.red, color.green, color.blue));
-    if (brush) {
-        FillRect(canvas->device_context, &canvas->client_area, brush);
-        DeleteObject(brush);
+    if (SDL_SetRenderDrawColor(
+            canvas->renderer,
+            color.red,
+            color.green,
+            color.blue,
+            255
+        ) != 0 ||
+        SDL_RenderClear(canvas->renderer) != 0) {
+        SDL_LogError(SDL_LOG_CATEGORY_RENDER, "Failed to clear canvas: %s", SDL_GetError());
     }
 }
 
 /**
- * @brief Draws text on the canvas.
+ * @brief Fills a rectangular region on the canvas with a solid color.
  * @param canvas Canvas to draw on.
- * @param text Text to draw.
- * @param x Horizontal position in pixels.
- * @param y Vertical position in pixels.
- * @param font_size Font height in pixels.
- * @param color Text color.
+ * @param x Left coordinate in pixels.
+ * @param y Top coordinate in pixels.
+ * @param width Rectangle width in pixels.
+ * @param height Rectangle height in pixels.
+ * @param color Fill color.
  * @returns None.
  */
-void sb_canvas_draw_text(
+void sb_canvas_fill_rect(
     sb_canvas_t *canvas,
-    const char *text,
     int x,
     int y,
-    int font_size,
+    int width,
+    int height,
     sb_color_t color
 )
 {
-    if (!canvas || !text || font_size <= 0) {
+    if (!canvas || width <= 0 || height <= 0) {
         return;
     }
 
-    HFONT font = CreateFontA(
-        font_size, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, "Segoe UI"
-    );
-    if (!font) {
-        return;
+    SDL_Rect rect = {x, y, width, height};
+    if (SDL_SetRenderDrawColor(
+            canvas->renderer,
+            color.red,
+            color.green,
+            color.blue,
+            255
+        ) != 0 ||
+        SDL_RenderFillRect(canvas->renderer, &rect) != 0) {
+        SDL_LogError(SDL_LOG_CATEGORY_RENDER, "Failed to draw rectangle: %s", SDL_GetError());
     }
-
-    HGDIOBJ previous_font = SelectObject(canvas->device_context, font);
-    SetBkMode(canvas->device_context, TRANSPARENT);
-    SetTextColor(canvas->device_context, RGB(color.red, color.green, color.blue));
-    TextOutA(canvas->device_context, x, y, text, (int)strlen(text));
-    SelectObject(canvas->device_context, previous_font);
-    DeleteObject(font);
 }

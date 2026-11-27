@@ -19,6 +19,53 @@ message(STATUS "  Building SimpleBench")
 message(STATUS "================================================")
 message(STATUS "[1/3] Configuring source files")
 
+find_package(SDL2 2.0 CONFIG QUIET)
+
+if(TARGET SDL2::SDL2)
+    set(SIMPLEBENCH_SDL2_TARGET SDL2::SDL2)
+elseif(TARGET SDL2::SDL2-static)
+    set(SIMPLEBENCH_SDL2_TARGET SDL2::SDL2-static)
+else()
+    include(FetchContent)
+
+    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+    set(SDL_STATIC ON CACHE BOOL "" FORCE)
+    set(SDL2_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
+    set(SDL2_DISABLE_SDL2MAIN ON CACHE BOOL "" FORCE)
+    set(SDL_AUDIO OFF CACHE BOOL "" FORCE)
+    set(SDL_JOYSTICK OFF CACHE BOOL "" FORCE)
+    set(SDL_HAPTIC OFF CACHE BOOL "" FORCE)
+    set(SDL_HIDAPI OFF CACHE BOOL "" FORCE)
+    set(SDL_POWER OFF CACHE BOOL "" FORCE)
+    set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
+    set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
+    set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+    set(SDL_VULKAN OFF CACHE BOOL "" FORCE)
+    set(SDL_TEST OFF CACHE BOOL "" FORCE)
+    set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+    set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+
+    FetchContent_Declare(
+        SDL2
+        GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+        GIT_TAG release-2.30.11
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(SDL2)
+
+    if(TARGET SDL2::SDL2-static)
+        set(SIMPLEBENCH_SDL2_TARGET SDL2::SDL2-static)
+    elseif(TARGET SDL2-static)
+        set(SIMPLEBENCH_SDL2_TARGET SDL2-static)
+    elseif(TARGET SDL2::SDL2)
+        set(SIMPLEBENCH_SDL2_TARGET SDL2::SDL2)
+    elseif(TARGET SDL2)
+        set(SIMPLEBENCH_SDL2_TARGET SDL2)
+    else()
+        message(FATAL_ERROR "SDL2 was fetched, but no usable SDL2 target was created.")
+    endif()
+endif()
+
 add_executable(SimpleBench
     Src/main.c
     Src/ui/ui.c
@@ -32,16 +79,8 @@ target_include_directories(SimpleBench PRIVATE
 )
 
 target_compile_features(SimpleBench PRIVATE c_std_11)
-
-if(WIN32)
-    target_compile_definitions(SimpleBench PRIVATE
-        UNICODE
-        _UNICODE
-        WIN32_LEAN_AND_MEAN
-        NOMINMAX
-    )
-    target_link_libraries(SimpleBench PRIVATE gdi32 user32)
-endif()
+target_compile_definitions(SimpleBench PRIVATE SDL_MAIN_HANDLED)
+target_link_libraries(SimpleBench PRIVATE ${SIMPLEBENCH_SDL2_TARGET})
 
 if(MSVC)
     target_compile_options(SimpleBench PRIVATE /W4 /permissive- /utf-8)
@@ -58,3 +97,11 @@ add_custom_command(TARGET SimpleBench POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E echo "  SimpleBench build complete"
     COMMAND ${CMAKE_COMMAND} -E echo "================================================"
 )
+
+option(SIMPLEBENCH_BUILD_TESTS "Build SimpleBench unit tests" OFF)
+
+if(SIMPLEBENCH_BUILD_TESTS)
+    enable_language(CXX)
+    include(CTest)
+    add_subdirectory(Tests)
+endif()

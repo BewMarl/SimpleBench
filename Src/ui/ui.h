@@ -10,12 +10,20 @@ typedef enum {
 } AppState;
 
 typedef struct {
-    int screen;
+    AppState screen;
     bool redrawscreen;
 } ui_state_t;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 bool ui_create_window(void);
 bool ui_poll(void);
 void ui_destroy(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
