@@ -1,20 +1,21 @@
-
 #ifndef UI_H
 #define UI_H
 
-#include <windows.h>
 #include <stdbool.h>
-#include <stdio.h>
+
+typedef enum {
+    WIN_MAIN_MENU = 0,
+    WIN_POWER_SUPPLY_MENU,
+    WIN_SETTINGS_MENU
+} AppState;
 
 typedef struct {
-    HWND hwnd;
-    HINSTANCE hinstance;
-    bool should_close;
-} sb_window_t;
+    int screen;
+    bool redrawscreen;
+} ui_state_t;
 
-
-bool sb_window_create(sb_window_t* win, int width, int height);
-bool sb_window_poll(sb_window_t* win);
-void sb_window_destroy(sb_window_t* win);
+bool ui_create_window(void);
+bool ui_poll(void);
+void ui_destroy(void);
 
 #endif

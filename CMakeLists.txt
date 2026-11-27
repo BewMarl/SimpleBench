@@ -22,10 +22,13 @@ message(STATUS "[1/3] Configuring source files")
 add_executable(SimpleBench
     Src/main.c
     Src/ui/ui.c
+    Drivers/src/window.c
+    Drivers/src/uart.c
 )
 
 target_include_directories(SimpleBench PRIVATE
     Src/ui
+    Drivers/inc
 )
 
 target_compile_features(SimpleBench PRIVATE c_std_11)
